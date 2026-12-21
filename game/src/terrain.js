@@ -1,5 +1,5 @@
 // Sunset canyon scenery: layered mesas, river, town, trestle train, target ring.
-import { W, H, PANEL_Y, HORIZON_Y, PALETTE as P, clamp } from './config.js';
+import { W, H, PANEL_Y, HORIZON_Y, PALETTE as P, clamp, lerp } from './config.js';
 import { grad, poly, glowDot, text } from './draw.js';
 import { hashNoise } from './rng.js';
 
@@ -27,19 +27,47 @@ function mesa(ctx, x, y, w, h, color, seed, strataAlpha) {
   ctx.moveTo(pts[0][0], pts[0][1]);
   for (const p of pts.slice(1)) ctx.lineTo(p[0], p[1]);
   ctx.closePath(); ctx.clip();
-  for (let i = 0; i < 7; i++) {
-    const yy = top + (h / 7) * i + hashNoise(seed + i) * 5;
-    ctx.fillStyle = P.strata[i % P.strata.length];
-    ctx.globalAlpha = strataAlpha * (0.5 + hashNoise(seed * 3 + i) * 0.5);
-    ctx.fillRect(x, yy, w, 3 + hashNoise(seed + i * 7) * 6);
+  // Wavy strata bands following the rock, not flat stripes.
+  for (let i = 0; i < 11; i++) {
+    const yy = top + (h / 11) * i + hashNoise(seed + i) * 4;
+    ctx.strokeStyle = P.strata[i % P.strata.length];
+    ctx.globalAlpha = strataAlpha * (0.55 + hashNoise(seed * 3 + i) * 0.6);
+    ctx.lineWidth = 2.5 + hashNoise(seed + i * 7) * 5;
+    ctx.beginPath();
+    ctx.moveTo(x - 4, yy + hashNoise(seed + i * 11) * 6);
+    for (let k = 1; k <= 4; k++) {
+      ctx.lineTo(x + (w / 4) * k, yy + (hashNoise(seed + i * 13 + k * 7) - 0.5) * 9);
+    }
+    ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  const shade = grad(ctx, x, top, x + w, y, [[0, 'rgba(255,190,120,0.20)'], [0.55, 'rgba(0,0,0,0)'], [1, 'rgba(40,8,20,0.38)']]);
+  // Vertical rock texture strokes and shadow gullies.
+  for (let i = 0; i < 26; i++) {
+    const rx = x + hashNoise(seed * 17 + i * 3.7) * w;
+    const ry = top + hashNoise(seed * 19 + i * 5.1) * h * 0.85;
+    const rl = 8 + hashNoise(seed + i * 2.3) * h * 0.22;
+    ctx.strokeStyle = i % 3 ? 'rgba(50,16,18,0.28)' : 'rgba(255,205,150,0.30)';
+    ctx.lineWidth = 1.6 + hashNoise(seed + i) * 2;
+    ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx + (hashNoise(seed + i * 9) - 0.5) * 8, ry + rl); ctx.stroke();
+  }
+  for (let i = 0; i < 3; i++) {
+    const gx = x + w * (0.3 + i * 0.24) + hashNoise(seed + i * 31) * 20;
+    poly(ctx, [[gx, top + 4], [gx + w * 0.09, top + 4], [gx + w * 0.16, y], [gx - w * 0.02, y]],
+      'rgba(40,10,20,0.20)');
+  }
+  // Sunlit left face, shadowed right face.
+  const shade = grad(ctx, x, top, x + w, y, [[0, 'rgba(255,196,128,0.34)'], [0.42, 'rgba(255,170,110,0.05)'], [0.72, 'rgba(40,8,20,0.18)'], [1, 'rgba(34,6,18,0.48)']]);
   ctx.fillStyle = shade; ctx.fillRect(x, top, w, h);
+  // Talus slope darkening the base.
+  const talus = grad(ctx, 0, y - h * 0.3, 0, y, [[0, 'rgba(0,0,0,0)'], [1, 'rgba(46,18,16,0.42)']]);
+  ctx.fillStyle = talus; ctx.fillRect(x, y - h * 0.3, w, h * 0.3);
   ctx.restore();
-  ctx.strokeStyle = 'rgba(255,205,140,0.55)';
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(x + w * 0.2, top); ctx.lineTo(x + w * 0.78, top); ctx.stroke();
+  // Rim light along the caprock edge.
+  ctx.strokeStyle = 'rgba(255,214,152,0.8)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x + w * 0.08, top + h * 0.22); ctx.lineTo(x + w * 0.2, top);
+  ctx.lineTo(x + w * 0.78, top); ctx.lineTo(x + w * 0.9, top + h * 0.18); ctx.stroke();
 }
 
 function sky(ctx, s, t) {
@@ -62,15 +90,42 @@ function sky(ctx, s, t) {
     ctx.fillStyle = 'rgba(255,215,160,0.35)';
     ctx.beginPath(); ctx.ellipse(x + w / 2, y - 3, w / 2.4, 2.4, 0, 0, Math.PI * 2); ctx.fill();
   }
-  // Birds riding the evening thermal.
-  ctx.strokeStyle = 'rgba(42,18,32,0.85)'; ctx.lineWidth = 2;
-  for (let i = 0; i < 7; i++) {
-    const bx = 820 + i * 44 + Math.sin(t * 0.7 + i) * 9;
-    const by = 62 + (i % 3) * 17 + Math.cos(t + i * 2) * 4;
-    const flap = Math.sin(t * 6 + i * 1.7) * 4;
+  // Layered sunset clouds filling the upper-middle sky, kept clear of the
+  // title (left), HUD boxes (right) and the mirror (top centre): dark
+  // purple bellies, pink-lit tops, gold rims facing the sun.
+  const cloud = (cx, cy, scale, seed) => {
+    for (let i = 0; i < 7; i++) {
+      const px2 = cx + (i - 3) * 34 * scale + (hashNoise(seed + i * 3) - 0.5) * 16;
+      const py2 = cy + (hashNoise(seed + i * 7) - 0.5) * 12 - Math.abs(i - 3) * -2;
+      const pr = (26 - Math.abs(i - 3) * 4 + hashNoise(seed + i) * 8) * scale;
+      ctx.fillStyle = 'rgba(96,44,84,0.55)';
+      ctx.beginPath(); ctx.ellipse(px2, py2 + pr * 0.34, pr * 1.25, pr * 0.52, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(232,120,110,0.62)';
+      ctx.beginPath(); ctx.ellipse(px2, py2, pr * 1.25, pr * 0.55, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,205,150,0.65)';
+      ctx.beginPath(); ctx.ellipse(px2 - pr * 0.25, py2 - pr * 0.3, pr * 0.8, pr * 0.3, -0.15, 0, Math.PI * 2); ctx.fill();
+    }
+  };
+  cloud(505, 138, 0.95, 101);
+  cloud(742, 122, 1.1, 202);
+  cloud(632, 162, 0.8, 303);
+  cloud(872, 158, 0.72, 404);
+  // Dust motes drifting in the last light.
+  ctx.fillStyle = 'rgba(255,220,170,0.5)';
+  for (let i = 0; i < 22; i++) {
+    const mx = 420 + hashNoise(i * 6.3) * 460 + Math.sin(t * 0.8 + i) * 6;
+    const my = 66 + hashNoise(i * 4.1) * 104;
+    ctx.beginPath(); ctx.arc(mx, my, 1.3 + hashNoise(i * 9) * 1.4, 0, Math.PI * 2); ctx.fill();
+  }
+  // Birds riding the evening thermal, centre-right of the sun.
+  ctx.strokeStyle = 'rgba(42,18,32,0.9)'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+  for (let i = 0; i < 8; i++) {
+    const bx = 688 + i * 21 + Math.sin(t * 0.7 + i) * 7;
+    const by = 74 + Math.abs(i - 3.5) * 7 + Math.cos(t + i * 2) * 3;
+    const flap = Math.sin(t * 6 + i * 1.7) * 4.5;
     ctx.beginPath();
-    ctx.moveTo(bx - 8, by + flap); ctx.quadraticCurveTo(bx, by - 4, bx + 1, by);
-    ctx.quadraticCurveTo(bx + 4, by - 4, bx + 10, by + flap);
+    ctx.moveTo(bx - 9, by + flap); ctx.quadraticCurveTo(bx - 2, by - 5, bx + 1, by);
+    ctx.quadraticCurveTo(bx + 4, by - 5, bx + 11, by + flap);
     ctx.stroke();
   }
 }
@@ -82,29 +137,64 @@ function canyonWalls(ctx, s, hz) {
   mesa(ctx, 300 + shift * 0.2, hz + 12, 360, 74, '#8a4160', 23, 0.22);
   mesa(ctx, 640 + shift * 0.2, hz + 14, 380, 88, P.mesaFar, 37, 0.25);
   mesa(ctx, 980 + shift * 0.2, hz + 16, 380, 104, '#74395c', 41, 0.25);
-  ctx.fillStyle = 'rgba(245,150,90,0.20)';
-  ctx.fillRect(0, hz - 46, W, 62);
+  // Depth haze veiling the far skyline.
+  ctx.fillStyle = grad(ctx, 0, hz - 92, 0, hz + 30,
+    [[0, 'rgba(245,160,105,0)'], [0.75, 'rgba(245,150,90,0.26)'], [1, 'rgba(245,150,90,0.10)']]);
+  ctx.fillRect(0, hz - 92, W, 122);
   // Mid buttes framing the notch the river runs through.
-  mesa(ctx, -40 + shift * 0.55, hz + 92, 470, 168, P.mesaMid, 53, 0.5);
-  mesa(ctx, 880 + shift * 0.55, hz + 96, 460, 178, '#94403c', 67, 0.5);
-  mesa(ctx, 330 + shift * 0.4, hz + 54, 210, 92, '#a34a3e', 71, 0.4);
-  mesa(ctx, 760 + shift * 0.4, hz + 52, 200, 86, '#9c463f', 83, 0.4);
+  mesa(ctx, -40 + shift * 0.55, hz + 92, 470, 168, P.mesaMid, 53, 0.55);
+  mesa(ctx, 880 + shift * 0.55, hz + 96, 460, 178, '#94403c', 67, 0.55);
+  mesa(ctx, 330 + shift * 0.4, hz + 54, 210, 92, '#a34a3e', 71, 0.45);
+  mesa(ctx, 760 + shift * 0.4, hz + 52, 200, 86, '#9c463f', 83, 0.45);
+  // A second, thinner haze sheet between mid and near rock.
+  ctx.fillStyle = grad(ctx, 0, hz - 40, 0, hz + 84,
+    [[0, 'rgba(250,170,110,0)'], [1, 'rgba(250,170,110,0.16)']]);
+  ctx.fillRect(0, hz - 40, W, 124);
   // Near walls sweeping past the wingtips.
   const wallGradL = grad(ctx, 0, hz, 460, PANEL_Y, [[0, '#c05a33'], [0.6, P.mesaNear], [1, P.rockDark]]);
   poly(ctx, [[-20, PANEL_Y + 6], [-20, hz - 66], [150 + shift, hz - 30], [330 + shift, hz + 26], [452 + shift, hz + 96], [392 + shift, PANEL_Y + 6]], wallGradL);
   const wallGradR = grad(ctx, W, hz, 820, PANEL_Y, [[0, '#b34f31'], [0.6, '#a84a30'], [1, '#5e2a22']]);
   poly(ctx, [[W + 20, PANEL_Y + 6], [W + 20, hz - 72], [1130 + shift, hz - 34], [950 + shift, hz + 24], [828 + shift, hz + 96], [888 + shift, PANEL_Y + 6]], wallGradR);
-  // Strata bands raked across the near walls.
+  // Strata bands raked across the near walls, wavy like real rock layers.
   ctx.save();
-  ctx.globalAlpha = 0.5;
-  for (let i = 0; i < 10; i++) {
+  ctx.globalAlpha = 0.55;
+  for (let i = 0; i < 12; i++) {
     ctx.strokeStyle = P.strata[i % P.strata.length];
-    ctx.lineWidth = 3 + (i % 3) * 3;
-    const y = hz - 44 + i * 19;
-    ctx.beginPath(); ctx.moveTo(-10, y + 34); ctx.lineTo(300 + shift, y - 6); ctx.lineTo(452 + shift, y + 52); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(W + 10, y + 30); ctx.lineTo(980 + shift, y - 8); ctx.lineTo(828 + shift, y + 52); ctx.stroke();
+    ctx.lineWidth = 2.5 + (i % 3) * 3;
+    const y = hz - 52 + i * 16;
+    const wob = (hashNoise(i * 7.9) - 0.5) * 10;
+    ctx.beginPath();
+    ctx.moveTo(-10, y + 34); ctx.quadraticCurveTo(150 + shift, y + 8 + wob, 300 + shift, y - 6);
+    ctx.quadraticCurveTo(380 + shift, y + 20 - wob, 452 + shift, y + 52); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(W + 10, y + 30); ctx.quadraticCurveTo(1130 + shift, y + 6 - wob, 980 + shift, y - 8);
+    ctx.quadraticCurveTo(900 + shift, y + 20 + wob, 828 + shift, y + 52); ctx.stroke();
   }
   ctx.restore();
+  // Rock texture: vertical fracture strokes + shadow gullies on near walls.
+  for (let i = 0; i < 44; i++) {
+    const side = i % 2 ? 1 : -1;
+    const fx = side < 0
+      ? 30 + hashNoise(i * 3.3) * 380 + shift * hashNoise(i * 5.7)
+      : W - 30 - hashNoise(i * 3.3) * 380 + shift * hashNoise(i * 5.7);
+    const fy = hz - 30 + hashNoise(i * 8.9) * 130;
+    const fl = 12 + hashNoise(i * 6.1) * 42;
+    ctx.strokeStyle = i % 3 ? 'rgba(46,14,16,0.30)' : 'rgba(255,208,152,0.32)';
+    ctx.lineWidth = 1.6 + hashNoise(i * 2.2) * 2.2;
+    ctx.beginPath(); ctx.moveTo(fx, fy);
+    ctx.lineTo(fx + side * (4 + hashNoise(i * 4.4) * 10), fy + fl); ctx.stroke();
+  }
+  for (const side of [-1, 1]) {
+    const gx = side < 0 ? 210 + shift : W - 210 + shift;
+    poly(ctx, [[gx, hz - 44], [gx + side * 54, hz - 30], [gx + side * 96, PANEL_Y + 6], [gx + side * 8, PANEL_Y + 6]],
+      'rgba(40,10,20,0.18)');
+    // Rim light on the near wall crest.
+    ctx.strokeStyle = 'rgba(255,214,152,0.65)'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (side < 0) { ctx.moveTo(-10, hz - 62); ctx.lineTo(150 + shift, hz - 30); ctx.lineTo(330 + shift, hz + 26); }
+    else { ctx.moveTo(W + 10, hz - 68); ctx.lineTo(1130 + shift, hz - 34); ctx.lineTo(950 + shift, hz + 24); }
+    ctx.stroke();
+  }
 }
 
 function floorAndRiver(ctx, s, hz) {
@@ -121,25 +211,45 @@ function floorAndRiver(ctx, s, hz) {
     ctx.fillStyle = i % 3 ? 'rgba(110,52,34,0.8)' : 'rgba(224,150,92,0.8)';
     ctx.beginPath(); ctx.ellipse(bx, by, br, br * 0.55, side * 0.4, 0, Math.PI * 2); ctx.fill();
   }
-  // Turquoise river snaking toward the viewer, rapids scrolling with distance.
-  const sway = Math.sin(s.dist * 0.0016) * 26;
-  ctx.lineCap = 'round';
-  const riverPath = (width, color) => {
-    ctx.strokeStyle = color; ctx.lineWidth = width;
+  // Turquoise river winding down the LEFT side of the canyon floor, well
+  // clear of the nose, ring and runway: a tapered ribbon with sandy banks,
+  // deep centre and rapids sparkle scrolling with distance.
+  const sway = Math.sin(s.dist * 0.0016) * 14;
+  const riverPts = [];
+  for (let i = 0; i <= 20; i++) {
+    const tt = i / 20;
+    riverPts.push({
+      x: 498 - tt * 190 + Math.sin(tt * 5.2 + sway * 0.04) * (10 + tt * 38) + shift * tt * 0.7,
+      y: hz + 10 + tt * (PANEL_Y + 10 - hz),
+      w: 4.5 + tt * tt * 23,
+    });
+  }
+  const ribbon = (scale, color) => {
+    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(W / 2 - 96 + shift * 0.3, hz + 12);
-    ctx.bezierCurveTo(W / 2 - 150 + sway, hz + 52, W / 2 + 40 - sway, hz + 76, W / 2 - 120 + shift, PANEL_Y + 8);
-    ctx.stroke();
+    riverPts.forEach((p, i) => { const px2 = p.x - p.w * scale; i ? ctx.lineTo(px2, p.y) : ctx.moveTo(px2, p.y); });
+    [...riverPts].reverse().forEach((p) => ctx.lineTo(p.x + p.w * scale, p.y));
+    ctx.closePath(); ctx.fill();
   };
-  riverPath(22, 'rgba(240,200,140,0.55)');
-  riverPath(15, P.riverDeep);
-  riverPath(9, P.river);
-  ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 2;
+  ribbon(1.55, 'rgba(240,200,140,0.50)'); // sandy bank
+  ribbon(1.0, P.riverDeep);
+  ribbon(0.58, P.river);
+  // Sun glints + rapids dashes along the current.
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
   for (let i = 0; i < 12; i++) {
     const tt = ((i / 12) + (s.dist % 700) / 700) % 1;
-    const rx = W / 2 - 96 + Math.sin(tt * 9 + sway * 0.05) * (26 + tt * 60) - tt * 24 + shift * tt;
-    const ry = hz + 14 + tt * 122;
-    ctx.beginPath(); ctx.moveTo(rx - 7 - tt * 9, ry); ctx.lineTo(rx + 7 + tt * 9, ry - 2); ctx.stroke();
+    const p = riverPts[Math.min(20, Math.floor(tt * 21))];
+    ctx.beginPath();
+    ctx.moveTo(p.x - p.w * 0.55, p.y); ctx.lineTo(p.x + p.w * 0.4, p.y - 2); ctx.stroke();
+  }
+  // Cottonwood dots along the banks.
+  for (let i = 0; i < 9; i++) {
+    const p = riverPts[3 + i * 2];
+    const side = i % 2 ? 1 : -1;
+    ctx.fillStyle = 'rgba(47,107,79,0.9)';
+    ctx.beginPath();
+    ctx.ellipse(p.x + side * (p.w + 7), p.y - 3, 5 + p.w * 0.35, 4 + p.w * 0.26, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
   // Saguaro and scrub on the benches.
   for (let i = 0; i < 14; i++) {
@@ -158,7 +268,7 @@ function floorAndRiver(ctx, s, hz) {
 
 function town(ctx, s, hz, t) {
   const shift = clamp(-s.x * 1.1, -55, 55);
-  const baseX = 952 + shift, baseY = hz + 92;
+  const baseX = 938 + shift, baseY = hz + 80;
   // Water tower.
   ctx.strokeStyle = '#5e3423'; ctx.lineWidth = 4;
   ctx.beginPath();
@@ -169,16 +279,18 @@ function town(ctx, s, hz, t) {
   ctx.beginPath(); ctx.ellipse(baseX + 214, baseY - 66, 27, 15, 0, 0, Math.PI * 2); ctx.fill();
   poly(ctx, [[baseX + 188, baseY - 70], [baseX + 214, baseY - 90], [baseX + 240, baseY - 70]], '#6e2f26');
   // Adobe houses with lit windows and a church.
-  const houses = [[0, 0, 54, 30], [60, 6, 44, 24], [112, -2, 58, 34], [26, -26, 40, 22], [82, -30, 46, 26], [140, 8, 42, 22], [-34, 10, 38, 20]];
+  const houses = [[0, 0, 62, 35], [68, 7, 50, 28], [128, -2, 66, 39], [30, -30, 46, 26], [94, -34, 53, 30], [160, 9, 48, 26], [-40, 12, 44, 24]];
   houses.forEach(([hx, hy, hw, hh], i) => {
     ctx.fillStyle = ['#d99a5f', '#c9834c', '#e5ac6d'][i % 3];
     ctx.fillRect(baseX + hx, baseY + hy - hh, hw, hh);
     ctx.fillStyle = 'rgba(90,40,24,0.55)';
-    ctx.fillRect(baseX + hx, baseY + hy - hh, hw, 5);
+    ctx.fillRect(baseX + hx, baseY + hy - hh, hw, 6);
+    ctx.strokeStyle = 'rgba(70,34,20,0.65)'; ctx.lineWidth = 1.6;
+    ctx.strokeRect(baseX + hx, baseY + hy - hh, hw, hh);
     for (let wy = 0; wy < 2; wy++) for (let wx = 0; wx < 3; wx++) {
       const lit = hashNoise(i * 31 + wx * 7 + wy * 13) > 0.3;
       ctx.fillStyle = lit ? '#ffd98a' : '#5e3423';
-      ctx.fillRect(baseX + hx + 7 + wx * (hw / 3.2), baseY + hy - hh + 10 + wy * 12, 6, 8);
+      ctx.fillRect(baseX + hx + 8 + wx * (hw / 3.2), baseY + hy - hh + 11 + wy * 13, 7, 9);
     }
   });
   ctx.fillStyle = '#e8b878'; ctx.fillRect(baseX + 158, baseY - 52, 26, 52);
@@ -189,7 +301,7 @@ function town(ctx, s, hz, t) {
 
 function train(ctx, s, hz) {
   const shift = clamp(-s.x * 1.1, -55, 55);
-  const y = hz + 44;
+  const y = hz + 34;
   // Trestle bridge across the left notch.
   ctx.strokeStyle = '#4a2a1c'; ctx.lineWidth = 5;
   ctx.beginPath(); ctx.moveTo(38 + shift, y); ctx.lineTo(468 + shift, y - 14); ctx.stroke();
@@ -205,12 +317,12 @@ function train(ctx, s, hz) {
   const cars = ['#37474f', '#8c3a3a', '#2f6b4f', '#b87333', '#5e4a8a', '#8c3a3a'];
   cars.forEach((color, i) => {
     const cxp = headX - i * 52;
-    const cyp = y - 26 - (cxp - shift) * 0.03;
+    const cyp = y - 29 - (cxp - shift) * 0.03;
     if (cxp < -70 || cxp > 500) return;
     ctx.fillStyle = color;
-    ctx.fillRect(cxp, cyp, 46, 20);
+    ctx.fillRect(cxp, cyp, 50, 23);
     ctx.fillStyle = 'rgba(255,230,190,0.85)';
-    for (let wx = 0; wx < 4; wx++) ctx.fillRect(cxp + 6 + wx * 11, cyp + 5, 6, 6);
+    for (let wx = 0; wx < 4; wx++) ctx.fillRect(cxp + 6 + wx * 12, cyp + 6, 7, 7);
     ctx.fillStyle = '#241612';
     ctx.beginPath(); ctx.arc(cxp + 10, cyp + 22, 5, 0, Math.PI * 2); ctx.arc(cxp + 36, cyp + 22, 5, 0, Math.PI * 2); ctx.fill();
   });
@@ -239,55 +351,115 @@ function spire(ctx, x, baseY, h, w, seed) {
 }
 
 function objectives(ctx, s, hz, t) {
-  // Dirt strip beyond the drop ring, converging dead ahead.
+  // Dirt strip converging dead ahead. On final approach the strip is
+  // framed large (near edge sweeping to the panel, threshold under the
+  // target ring) so ring-above-threshold reads at a glance; the framing
+  // fades in only inside the approach window and out again when close,
+  // where true projection takes over for the landing.
   const strip = s.course.strip;
   const near = project(s, strip.dist, 0), far = project(s, strip.dist + strip.length, 0);
   if (far.rel > -400) {
-    const nw = 38 * 10.5 * near.c, fw = 38 * 10.5 * far.c;
-    poly(ctx, [[near.x - nw, near.y], [far.x - fw, far.y], [far.x + fw, far.y], [near.x + nw, near.y]],
-      grad(ctx, 0, far.y, 0, near.y, [[0, '#8a5a34'], [1, '#6e4526']]));
-    ctx.strokeStyle = 'rgba(90,45,20,0.85)'; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.moveTo(near.x - nw, near.y); ctx.lineTo(far.x - fw, far.y); ctx.lineTo(far.x + fw, far.y); ctx.lineTo(near.x + nw, near.y); ctx.closePath(); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,246,220,0.9)';
-    ctx.lineWidth = Math.max(1, 3 * far.c);
-    ctx.beginPath(); ctx.moveTo(near.x - nw, near.y); ctx.lineTo(far.x - fw, far.y); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(near.x + nw, near.y); ctx.lineTo(far.x + fw, far.y); ctx.stroke();
-    // Threshold bars and centreline dashes.
-    ctx.fillStyle = '#fff6dc';
+    const frame = clamp((3500 - near.rel) / 900, 0, 1) * clamp((near.rel - 420) / 1500, 0, 1);
+    const cxN = lerp(near.x, W / 2, frame * 0.75), cxF = lerp(far.x, W / 2, frame * 0.75);
+    const yN = lerp(near.y, PANEL_Y + 12, frame * 0.96);
+    const yF = lerp(far.y, PANEL_Y - 90, frame);
+    const wN = lerp(38 * 10.5 * near.c, 224, frame);
+    const wF = lerp(38 * 10.5 * far.c, 82, frame);
+    const at = (f) => ({ // point along the strip, f=0 threshold(far) .. 1 near
+      x: lerp(cxF, cxN, f), y: lerp(yF, yN, f), w: lerp(wF, wN, f),
+    });
+    // Pale graded dirt, clearly lighter than the canyon floor around it.
+    poly(ctx, [[cxN - wN, yN], [cxF - wF, yF], [cxF + wF, yF], [cxN + wN, yN]],
+      grad(ctx, 0, yF, 0, yN, [[0, '#d9a05f'], [0.55, '#c98a4a'], [1, '#a96f38']]));
+    // Dark outline, then bright cream edge lines converging.
+    ctx.strokeStyle = 'rgba(58,30,16,0.9)'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cxN - wN, yN); ctx.lineTo(cxF - wF, yF); ctx.lineTo(cxF + wF, yF); ctx.lineTo(cxN + wN, yN);
+    ctx.stroke();
+    ctx.strokeStyle = '#fff3d8'; ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.moveTo(cxN - wN + 5, yN); ctx.lineTo(cxF - wF + 3, yF); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cxN + wN - 5, yN); ctx.lineTo(cxF + wF - 3, yF); ctx.stroke();
+    // Twin tyre tracks worn into the dirt.
+    ctx.strokeStyle = 'rgba(90,50,24,0.55)'; ctx.lineWidth = 4;
+    for (const off of [-0.34, 0.34]) {
+      ctx.beginPath();
+      ctx.moveTo(cxN + off * wN, yN); ctx.lineTo(cxF + off * wF, yF); ctx.stroke();
+    }
+    // Threshold stripes across the far edge, under the ring.
+    ctx.fillStyle = '#fff8e6';
     for (let i = -2; i <= 2; i++) {
-      ctx.fillRect(near.x + i * nw * 0.36 - 3 * near.c, near.y - 4 * near.c, 6 * near.c, 16 * near.c);
+      const bx = cxF + i * wF * 0.38;
+      poly(ctx, [[bx - wF * 0.09, yF + 15], [bx - wF * 0.07, yF + 2],
+        [bx + wF * 0.07, yF + 2], [bx + wF * 0.09, yF + 15]], '#fff8e6');
     }
-    for (let i = 1; i < 8; i++) {
-      const p = project(s, strip.dist + i * 105, 0);
-      ctx.fillRect(p.x - 2.5 * p.c, p.y - 3 * p.c, 5 * p.c, 22 * p.c);
-    }
-    // Windsock and strip lamps.
-    const sock = project(s, strip.dist + 60, 40);
-    ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(sock.x, sock.y); ctx.lineTo(sock.x, sock.y - 34 * sock.c); ctx.stroke();
-    poly(ctx, [[sock.x, sock.y - 34 * sock.c], [sock.x + (16 + s.windNow) * sock.c * 2, sock.y - 29 * sock.c],
-      [sock.x, sock.y - 24 * sock.c]], '#ff7a3c');
+    // Centreline dashes growing toward the viewer.
     for (let i = 0; i < 6; i++) {
-      const l = project(s, strip.dist + i * 170, -34);
-      const r = project(s, strip.dist + i * 170, 34);
-      glowDot(ctx, l.x, l.y, 10 * l.c + 2, 'rgba(255,210,120,0.8)');
-      glowDot(ctx, r.x, r.y, 10 * r.c + 2, 'rgba(255,210,120,0.8)');
+      const f0 = 0.16 + i * 0.15, f1 = f0 + 0.075;
+      const a = at(f0), b = at(f1);
+      poly(ctx, [[a.x - 2.5 - f0 * 5, a.y], [a.x + 2.5 + f0 * 5, a.y],
+        [b.x + 2.5 + f1 * 5, b.y], [b.x - 2.5 - f1 * 5, b.y]], '#fff8e6');
     }
+    // Edge marker lights marching down both sides.
+    for (let i = 0; i < 7; i++) {
+      const p = at(i / 6);
+      const r = 4 + (i / 6) * 9;
+      glowDot(ctx, p.x - p.w - 7, p.y, r, 'rgba(255,196,90,0.95)');
+      glowDot(ctx, p.x + p.w + 7, p.y, r, 'rgba(255,196,90,0.95)');
+      ctx.fillStyle = '#fff3d8';
+      ctx.beginPath(); ctx.arc(p.x - p.w - 7, p.y, 2 + (i / 6) * 2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(p.x + p.w + 7, p.y, 2 + (i / 6) * 2, 0, Math.PI * 2); ctx.fill();
+    }
+    // Windsock beside the threshold.
+    const sockX = cxF + wF + 40, sockY = yF + 20;
+    ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(sockX, sockY); ctx.lineTo(sockX, sockY - 30); ctx.stroke();
+    poly(ctx, [[sockX, sockY - 30], [sockX + 20 + s.windNow * 0.8, sockY - 25],
+      [sockX, sockY - 19]], '#ff7a3c');
   }
-  // Glowing rescue target ring with the hiker's orange flare smoke column.
+  // Glowing rescue target ring centred ahead ABOVE the strip threshold,
+  // on its own dark ledge disc so it never merges with the nose or dirt.
   const drop = project(s, s.course.drop.dist, s.course.drop.x);
   if (drop.rel > -300 && s.dropScore == null) {
-    const rx = 330 * drop.c, ry = 82 * drop.c;
-    glowDot(ctx, drop.x, drop.y, rx * 1.25, 'rgba(255,170,60,0.30)');
-    for (const [scale, color, lw] of [[1, '#ffd23f', 6], [0.66, '#ff9a3c', 5], [0.34, '#fff3cf', 4]]) {
+    const lift = 60 * clamp((1750 - drop.rel) / 700, 0, 1) * clamp((drop.rel - 120) / 500, 0, 1);
+    const ringX = lerp(drop.x, W / 2, lift / 60 * 0.8 || 0);
+    const ringY = drop.y - lift;
+    const rx = Math.min(300 * drop.c, 104), ry = Math.min(66 * drop.c, 21);
+    // Ledge disc + soft shadow separating ring from floor and threshold.
+    ctx.fillStyle = 'rgba(52,22,16,0.38)';
+    ctx.beginPath(); ctx.ellipse(ringX, ringY + ry * 0.62, rx * 1.1, ry * 1.05, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(214,146,84,0.36)';
+    ctx.beginPath(); ctx.ellipse(ringX, ringY + ry * 0.3, rx * 1.05, ry * 0.98, 0, 0, Math.PI * 2); ctx.fill();
+    glowDot(ctx, ringX, ringY, rx * 1.3, 'rgba(255,170,60,0.34)');
+    // Dark under-strokes first: the rings read as painted markers, not scribbles.
+    for (const [scale, color, lw] of [[1, '#ffd23f', 7], [0.64, '#ff9a3c', 6], [0.32, '#fff3cf', 5]]) {
+      ctx.strokeStyle = 'rgba(58,28,12,0.85)';
+      ctx.lineWidth = Math.max(3, lw * drop.c + 3.5);
+      ctx.beginPath(); ctx.ellipse(ringX, ringY, rx * scale, ry * scale, 0, 0, Math.PI * 2); ctx.stroke();
       ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(1.5, lw * drop.c + 1);
-      ctx.beginPath(); ctx.ellipse(drop.x, drop.y, rx * scale, ry * scale, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = Math.max(2, lw * drop.c + 1.5);
+      ctx.beginPath(); ctx.ellipse(ringX, ringY, rx * scale, ry * scale, 0, 0, Math.PI * 2); ctx.stroke();
     }
+    // Cardinal ticks + centre bullseye.
+    ctx.strokeStyle = '#fff3cf'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      ctx.beginPath();
+      ctx.moveTo(ringX + dx * rx * 1.02, ringY + dy * ry * 1.02);
+      ctx.lineTo(ringX + dx * rx * 1.18, ringY + dy * ry * 1.35);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#ff5a4e';
+    ctx.beginPath(); ctx.ellipse(ringX, ringY, 9, 5, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = '#fff3cf';
-    ctx.beginPath(); ctx.ellipse(drop.x, drop.y, 7 * drop.c + 2, 3 * drop.c + 1, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(ringX, ringY, 4, 2.4, 0, 0, Math.PI * 2); ctx.fill();
+    // Marker flags at the ring's flanks.
+    for (const side of [-1, 1]) {
+      const fx2 = ringX + side * rx * 1.12, fy2 = ringY + ry * 0.5;
+      ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(fx2, fy2); ctx.lineTo(fx2, fy2 - 24); ctx.stroke();
+      poly(ctx, [[fx2, fy2 - 24], [fx2 + side * 17, fy2 - 19], [fx2, fy2 - 13]], '#ff5a4e');
+    }
     // Flare smoke column rising off the ledge beside the ring.
-    const fx = drop.x + rx * 0.92, fy = drop.y - ry * 0.4;
+    const fx = ringX + rx * 1.22, fy = ringY - ry * 0.2;
     for (let i = 0; i < 15; i++) {
       const rise = i * 11 * (0.5 + drop.c);
       const drift = Math.sin(t * 1.6 + i * 0.8) * 7 + s.windNow * i * 0.55;
@@ -298,7 +470,7 @@ function objectives(ctx, s, hz, t) {
     }
     glowDot(ctx, fx, fy, 30 * drop.c + 8, 'rgba(255,120,40,0.85)');
     // The stranded hiker, tiny and waving beside the flare.
-    const hx = drop.x + rx * 0.62, hy = drop.y - ry * 0.55, hs = 16 * drop.c + 4;
+    const hx = ringX + rx * 0.78, hy = ringY - ry * 0.75, hs = 16 * drop.c + 5;
     ctx.strokeStyle = '#2a160d'; ctx.lineWidth = Math.max(1.5, hs * 0.16); ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(hx, hy - hs * 0.55); ctx.lineTo(hx, hy);
