@@ -1,0 +1,20 @@
+/* DUSTLINE page shell: sunset backdrop, centred 1280x480 stage. */
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; min-height: 100%; }
+body {
+  background: linear-gradient(180deg, #2c1e4e 0%, #7c3560 42%, #c9552f 74%, #3a1c12 100%);
+  font-family: Georgia, 'Times New Roman', serif;
+  display: flex; align-items: center; justify-content: center;
+  min-height: 100vh; padding: 18px 10px;
+}
+#stage { width: min(1280px, 100%); }
+#game {
+  display: block; width: 100%; height: auto; aspect-ratio: 1280 / 480;
+  border-radius: 14px; border: 3px solid rgba(255, 210, 150, 0.55);
+  box-shadow: 0 24px 70px rgba(10, 3, 0, 0.65), 0 0 0 6px rgba(24, 12, 7, 0.55);
+  background: #241612; touch-action: none; cursor: crosshair;
+}
+#hint {
+  margin: 10px 4px 0; text-align: center; color: #ffd9ae;
+  font-size: 15px; letter-spacing: 0.04em; text-shadow: 0 1px 4px rgba(0,0,0,0.6);
+}
